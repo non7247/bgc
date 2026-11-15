@@ -663,16 +663,38 @@ impl Curve for NurbsCurve {
         // Geometric search for each knot span
         let spans = self.knot_spans(tol);
         let mut intersection_points = Vec::new();
+        let mut last_sample: Option<(f64, f64)> = None;
 
         for (u_min, u_max) in spans {
             let dt = (u_max - u_min) / SAMPLES_PER_SPAN as f64;
-            let mut prev_u = u_min;
-            let mut prev_d = func(prev_u);
+            let mut samples: Vec<(f64, f64)> = Vec::with_capacity(SAMPLES_PER_SPAN + 1);
+
+            for j in 0..=SAMPLES_PER_SPAN {
+                let u = if j == SAMPLES_PER_SPAN {
+                    u_max
+                } else {
+                    u_min + j as f64 * dt
+                };
+
+                let d = if let Some((prev_u, prev_d)) = last_sample {
+                    if (u - prev_u).abs() <= tol.calculation() {
+                        prev_d
+                    } else {
+                        func(u)
+                    }
+                } else {
+                    func(u)
+                };
+
+                samples.push((u, d));
+                last_sample = Some((u, d));
+            }
+
             let mut seeds: Vec<f64> = Vec::new();
 
             for j in 1..=SAMPLES_PER_SPAN {
-                let curr_u = u_min + j as f64 * dt;
-                let curr_d = func(curr_u);
+                let (prev_u, prev_d) = samples[j - 1];
+                let (curr_u, curr_d) = samples[j];
 
                 if prev_d.abs() <= tol.equal_point() {
                     seeds.push(prev_u);
@@ -692,15 +714,11 @@ impl Curve for NurbsCurve {
                     seeds.push(seed);
                 }
                 if j < SAMPLES_PER_SPAN {
-                    let next_u = u_min + (j + 1) as f64 * dt;
-                    let next_d = func(next_u);
+                    let (_next_u, next_d) = samples[j + 1];
                     if curr_d.abs() <= prev_d.abs() && curr_d.abs() <= next_d.abs() {
                         seeds.push(curr_u);
                     }
                 }
-
-                prev_u = curr_u;
-                prev_d = curr_d;
             }
 
             // Deduplicate seeds within this span to prevent redundant solves
