@@ -631,14 +631,38 @@ impl Curve for NurbsCurve {
         const SAMPLES_PER_SPAN: usize = 16;
         const MAX_NEWTON_ITERATIONS: i32 = 25;
 
-        // Check if all control points are coplanar
-        if self.control_points.iter().all(|p| plane.distance_to(p) < tol.equal_point()) {
-            return Err(BgcError::InvalidInput);
-        }
-
         let nvec = plane.get_normal_vector(tol);
         if nvec.length() < tol.equal_vector() {
             return Err(BgcError::InvalidInput);
+        }
+
+        // Check coplanarity and convex hull property in a single pass over control points
+        let side_tol = tol.equal_point().max(tol.convergence());
+        let mut all_on_plane = true;
+        let mut all_positive = true;
+        let mut all_negative = true;
+
+        for p in &self.control_points {
+            let d = plane.signed_distance_to(p);
+            if d.abs() >= tol.equal_point() {
+                all_on_plane = false;
+            }
+            if d <= side_tol {
+                all_positive = false;
+            }
+            if d >= -side_tol {
+                all_negative = false;
+            }
+        }
+
+        if all_on_plane {
+            return Err(BgcError::InvalidInput);
+        }
+
+        // Early pruning: by the convex hull property, the curve cannot intersect the plane
+        // if all control points lie strictly on the same side beyond tolerance.
+        if all_positive || all_negative {
+            return Ok(Vec::new());
         }
 
         // Signed distance function(u)
