@@ -1696,4 +1696,112 @@ mod tests {
         let expected = Point::new(10.0 / 3.0, 10.0 / 3.0, 10.0 / 3.0);
         assert!(res[0].is_equal_to(&expected, &tol));
     }
+
+    #[test]
+    fn test_nurbs_intersect_with_plane_convex_hull_tolerance_boundary() {
+        let tol = Tolerance::default();
+        let plane = Plane::new(0.0, 1.0, 0.0, 0.0); // y = 0
+
+        // Case 1: All control points strictly have y > 0, but start point is within tol.convergence()
+        // Must NOT be pruned by a naive `d > 0.0` check.
+        let eps_in = 0.5 * tol.convergence();
+        let pts_pos_near = vec![
+            Point::new(0.0, eps_in, 0.0),
+            Point::new(50.0, 100.0, 0.0),
+            Point::new(100.0, 100.0, 0.0),
+        ];
+        let curve_pos_near = NurbsCurve::new(
+            2,
+            pts_pos_near,
+            vec![1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &tol,
+        )
+        .unwrap();
+        let res_pos_near = curve_pos_near.intersect_with_plane(&plane, false, &tol).unwrap();
+        assert_eq!(res_pos_near.len(), 1);
+        assert!(res_pos_near[0].is_equal_to(&Point::new(0.0, 0.0, 0.0), &tol));
+
+        // Case 2: Mirror on negative side: all y < 0, start point within -tol.convergence()
+        let pts_neg_near = vec![
+            Point::new(0.0, -eps_in, 0.0),
+            Point::new(50.0, -100.0, 0.0),
+            Point::new(100.0, -100.0, 0.0),
+        ];
+        let curve_neg_near = NurbsCurve::new(
+            2,
+            pts_neg_near,
+            vec![1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &tol,
+        )
+        .unwrap();
+        let res_neg_near = curve_neg_near.intersect_with_plane(&plane, false, &tol).unwrap();
+        assert_eq!(res_neg_near.len(), 1);
+        assert!(res_neg_near[0].is_equal_to(&Point::new(0.0, 0.0, 0.0), &tol));
+
+        // Case 3: Closest control point is outside tol.equal_point() on positive side -> no intersection
+        let eps_out = 2.0 * tol.equal_point();
+        let pts_pos_out = vec![
+            Point::new(0.0, eps_out, 0.0),
+            Point::new(50.0, 100.0, 0.0),
+            Point::new(100.0, 100.0, 0.0),
+        ];
+        let curve_pos_out = NurbsCurve::new(
+            2,
+            pts_pos_out,
+            vec![1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &tol,
+        )
+        .unwrap();
+        let res_pos_out = curve_pos_out.intersect_with_plane(&plane, false, &tol).unwrap();
+        assert!(res_pos_out.is_empty());
+    }
+
+    #[test]
+    fn test_nurbs_intersect_with_plane_convex_hull_interior_touch_and_rational() {
+        let tol = Tolerance::default();
+        let plane = Plane::new(0.0, 1.0, 0.0, 0.0); // y = 0
+
+        // Case 1: Multi-span quadratic B-spline with interior double knot at u = 0.5.
+        // P2 lies on the plane (y = 0) while all other control points have y > 0.
+        // Because of multiplicity 2, the curve passes through P2 at u = 0.5.
+        let pts_touch = vec![
+            Point::new(0.0, 50.0, 0.0),
+            Point::new(25.0, 20.0, 0.0),
+            Point::new(50.0, 0.0, 0.0),
+            Point::new(75.0, 20.0, 0.0),
+            Point::new(100.0, 50.0, 0.0),
+        ];
+        let curve_touch = NurbsCurve::new(
+            2,
+            pts_touch,
+            vec![1.0, 1.0, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+            &tol,
+        )
+        .unwrap();
+        let res_touch = curve_touch.intersect_with_plane(&plane, false, &tol).unwrap();
+        assert_eq!(res_touch.len(), 1);
+        assert!(res_touch[0].is_equal_to(&Point::new(50.0, 0.0, 0.0), &tol));
+
+        // Case 2: Rational quadratic Bezier arc strictly on the positive side
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let pts_rat = vec![
+            Point::new(0.0, 10.0, 0.0),
+            Point::new(50.0, 60.0, 0.0),
+            Point::new(100.0, 10.0, 0.0),
+        ];
+        let curve_rat = NurbsCurve::new(
+            2,
+            pts_rat,
+            vec![1.0, w, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &tol,
+        )
+        .unwrap();
+        let res_rat = curve_rat.intersect_with_plane(&plane, false, &tol).unwrap();
+        assert!(res_rat.is_empty());
+    }
 }
