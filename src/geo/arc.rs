@@ -112,7 +112,9 @@ impl Arc {
         let Ok(ip) = line1.intersect_with_line(&line2, true, tol) else {
             return Err(BgcError::InvalidInput);
         };
-        let center = ip[0];
+        let Some(&center) = ip.first() else {
+            return Err(BgcError::InvalidInput);
+        };
 
         let radius = center.distance_to(on_arc);
         let x_axis = (start_point - center).normal(tol);
@@ -250,8 +252,10 @@ impl Arc {
         let b = 2.0 * (start.x * dir.x + start.y * dir.y);
         let c = start.x * start.x + start.y * start.y - self.radius * self.radius;
 
-        let Ok(roots) = math::quadratic_equation(a, b, c, tol) else {
-            return Err(BgcError::InvalidInput);
+        let roots = match math::quadratic_equation(a, b, c, tol) {
+            Ok(r) => r,
+            Err(BgcError::MustBeNoNegative) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
         };
 
         let p1 = other.point_at_dist(roots.0, true, tol)?;
@@ -269,11 +273,7 @@ impl Arc {
             points.push(p2);
         }
 
-        if points.is_empty() {
-            Err(BgcError::InvalidInput)
-        } else {
-            Ok(points)
-        }
+        Ok(points)
     }
 
     fn intersect_with_circle_in_local(
@@ -282,12 +282,16 @@ impl Arc {
         other_radius: f64,
         tol: &Tolerance
     ) -> Result<Vec<Point>, BgcError> {
-        if Point::origin().is_equal_to(other_center, tol) {
-            return Err(BgcError::InvalidInput);
-        }
-
         let r1 = self.radius;
         let r2 = other_radius;
+
+        if Point::origin().is_equal_to(other_center, tol) {
+            if (r1 - r2).abs() <= tol.equal_point() {
+                return Err(BgcError::InvalidInput);
+            }
+            return Ok(Vec::new());
+        }
+
         let other_dir = Vector::from(other_center).normal(tol);
 
         let dist = Point::origin().distance_to(other_center);
@@ -300,13 +304,13 @@ impl Arc {
             return Ok(vec![Point::origin() - other_dir * r1]);
         } else if dist - r1 - r2 > 0.0 {
             // two circles are completely separate
-            return Err(BgcError::InvalidInput);
+            return Ok(Vec::new());
         }
 
         // check one circle is entirely contained within the other
         if (r1 - r2).abs() > tol.equal_point()
                 && ((r1 > r2 && r1 > r2 + dist) || (r2 > r1 && r2 > r1 + dist)) {
-            return Err(BgcError::InvalidInput);
+            return Ok(Vec::new());
         }
 
         let a = other_center.x;
@@ -322,7 +326,7 @@ impl Arc {
         if y_sq < 0.0 {
             // This can happen with floating point inaccuracies even after the initial checks,
             // or if the circles are separate. It implies no real intersection.
-            return Err(BgcError::InvalidInput);
+            return Ok(Vec::new());
         }
         let y = y_sq.sqrt();
 
@@ -386,20 +390,19 @@ impl Curve for Arc {
                 }).collect();
                 return world_points;
             }
+            Ok(Vec::new())
         } else {
             let intersections = other.intersect_with_plane(&local_plane, extends, tol)?;
             if intersections.is_empty() {
-                return Err(BgcError::InvalidInput);
+                return Ok(Vec::new());
             }
             let intersection = intersections[0];
             if self.contains(&intersection, extends, tol) {
-                return Ok(vec![intersection]);
+                Ok(vec![intersection])
             } else {
-                return Err(BgcError::InvalidInput);
+                Ok(Vec::new())
             }
         }
-
-        Err(BgcError::InvalidInput)
     }
 
     fn intersect_with_arc(
@@ -412,8 +415,22 @@ impl Curve for Arc {
         let other_plane = other.containing_plane(tol);
 
         if local_plane.is_parallel_to(&other_plane, tol) {
-            if local_plane.is_coplanar_with(&other_plane, tol) {
+            if local_plane.contains(&other.center_point, tol) {
                 // Co-planar case
+                if !extends
+                    && self.center_point.is_equal_to(&other.center_point, tol)
+                    && (self.radius - other.radius).abs() <= tol.equal_point()
+                {
+                    let overlaps = self.contains(&other.start_point(), false, tol)
+                        || self.contains(&other.end_point(), false, tol)
+                        || other.contains(&self.start_point(), false, tol)
+                        || other.contains(&self.end_point(), false, tol);
+                    if !overlaps {
+                        return Ok(Vec::new());
+                    }
+                    return Err(BgcError::InvalidInput);
+                }
+
                 let to_local = Matrix3d::transform_to_local(
                     &self.center_point,
                     &self.x_axis,
@@ -447,13 +464,10 @@ impl Curve for Arc {
                     })
                     .collect();
 
-                if valid_points.is_empty() {
-                    return Err(BgcError::InvalidInput);
-                }
                 Ok(valid_points)
             } else {
                 // Parallel, but not co-planar
-                Err(BgcError::InvalidInput)
+                Ok(Vec::new())
             }
         } else {
             // Non-parallel planes intersect in a line.
@@ -473,9 +487,6 @@ impl Curve for Arc {
                 })
                 .collect();
 
-            if valid_points.is_empty() {
-                return Err(BgcError::InvalidInput);
-            }
             Ok(valid_points)
         }
     }
@@ -486,10 +497,17 @@ impl Curve for Arc {
         extends: bool,
         tol: &Tolerance
     ) -> Result<Vec<Point>, BgcError> {
+        if other.get_normal_vector(tol).length() < tol.equal_vector() {
+            return Err(BgcError::InvalidInput);
+        }
+
         let local_plane = self.containing_plane(tol);
 
         if local_plane.is_parallel_to(other, tol) {
-            return Err(BgcError::InvalidInput);
+            if other.contains(&self.center_point, tol) {
+                return Err(BgcError::InvalidInput);
+            }
+            return Ok(Vec::new());
         }
 
         let intersection_line = local_plane.intersect_with_plane(other, tol)?;
@@ -511,9 +529,10 @@ impl Curve for Arc {
         let b = 2.0 * (start.x * dir.x + start.y * dir.y);
         let c = start.x * start.x + start.y * start.y - self.radius * self.radius;
 
-        let Ok(roots) = math::quadratic_equation(a, b, c, tol) else {
-            // No real roots means no intersection
-            return Err(BgcError::InvalidInput);
+        let roots = match math::quadratic_equation(a, b, c, tol) {
+            Ok(r) => r,
+            Err(BgcError::MustBeNoNegative) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
         };
 
         // Calculate intersection points in the local coordinate system
@@ -548,11 +567,7 @@ impl Curve for Arc {
             .filter(|p| self.contains(p, false, tol))
             .collect();
 
-        if valid_points.is_empty() {
-            Err(BgcError::InvalidInput)
-        } else {
-            Ok(valid_points)
-        }
+        Ok(valid_points)
     }
 }
 
@@ -695,9 +710,8 @@ mod tests  {
         let line = Line::new(Point::new(-10.0, 6.0, 0.0), Point::new(10.0, 6.0, 0.0));
         let tol = Tolerance::default();
 
-        let result = arc.intersect_with_line(&line, false, &tol);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), BgcError::InvalidInput);
+        let result = arc.intersect_with_line(&line, false, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -764,9 +778,8 @@ mod tests  {
         let tol = Tolerance::default();
 
         // Test with extends: false - should be no intersection
-        let result_no_extends = arc.intersect_with_line(&line, false, &tol);
-        assert!(result_no_extends.is_err());
-        assert_eq!(result_no_extends.unwrap_err(), BgcError::InvalidInput);
+        let result_no_extends = arc.intersect_with_line(&line, false, &tol).unwrap();
+        assert!(result_no_extends.is_empty());
 
         // Test with extends: true - should be two intersections
         let result_extends = arc.intersect_with_line(&line, true, &tol);
@@ -945,8 +958,8 @@ mod tests  {
         let other_radius = 5.0;
         let tol = Tolerance::default();
 
-        let result = arc.intersect_with_circle_in_local(&other_center, other_radius, &tol);
-        assert!(result.is_err());
+        let result = arc.intersect_with_circle_in_local(&other_center, other_radius, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -963,12 +976,12 @@ mod tests  {
         let other_radius = 5.0;
         let tol = Tolerance::default();
 
-        let result = arc.intersect_with_circle_in_local(&other_center, other_radius, &tol);
-        assert!(result.is_err());
+        let result = arc.intersect_with_circle_in_local(&other_center, other_radius, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
-    fn intersect_with_circle_in_local_concentric_error() {
+    fn intersect_with_circle_in_local_concentric_no_intersection() {
         let arc = Arc {
             center_point: Point::origin(),
             x_axis: Vector::x_axis(),
@@ -981,9 +994,8 @@ mod tests  {
         let other_radius = 10.0;
         let tol = Tolerance::default();
 
-        let result = arc.intersect_with_circle_in_local(&other_center, other_radius, &tol);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), BgcError::InvalidInput);
+        let result = arc.intersect_with_circle_in_local(&other_center, other_radius, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -1056,8 +1068,8 @@ mod tests  {
         };
         let tol = Tolerance::default();
 
-        let result = arc1.intersect_with_arc(&arc2, false, &tol);
-        assert!(result.is_err());
+        let result = arc1.intersect_with_arc(&arc2, false, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -1080,8 +1092,8 @@ mod tests  {
         };
         let tol = Tolerance::default();
 
-        let result = arc1.intersect_with_arc(&arc2, false, &tol);
-        assert!(result.is_err());
+        let result = arc1.intersect_with_arc(&arc2, false, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -1141,9 +1153,8 @@ mod tests  {
         };
         let tol = Tolerance::default();
 
-        let result = arc1.intersect_with_arc(&arc2, false, &tol);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), BgcError::InvalidInput);
+        let result = arc1.intersect_with_arc(&arc2, false, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -1168,8 +1179,8 @@ mod tests  {
         let tol = Tolerance::default();
 
         // With extends=false, should not intersect
-        let result = arc1.intersect_with_arc(&arc2, false, &tol);
-        assert_eq!(result.unwrap_err(), BgcError::InvalidInput);
+        let result = arc1.intersect_with_arc(&arc2, false, &tol).unwrap();
+        assert!(result.is_empty());
 
         // With extends=true, it should still fail because they are coincident.
         let result_extends = arc1.intersect_with_arc(&arc2, true, &tol);
@@ -1229,9 +1240,8 @@ mod tests  {
 
         // Case 1: Line is parallel to the arc's plane, but not in it. Should not intersect.
         let line1 = Line::new(Point::new(-10.0, 3.0, 1.0), Point::new(10.0, 3.0, 1.0));
-        let result1 = arc.intersect_with_line(&line1, false, &tol);
-        assert!(result1.is_err());
-        assert_eq!(result1.unwrap_err(), BgcError::InvalidInput);
+        let result1 = arc.intersect_with_line(&line1, false, &tol).unwrap();
+        assert!(result1.is_empty());
 
         // Case 2: Line pierces the plane at a point ON the arc.
         let line2 = Line::new(Point::new(3.0, 4.0, -1.0), Point::new(3.0, 4.0, 1.0));
@@ -1246,9 +1256,8 @@ mod tests  {
 
         // Case 3: Line pierces the plane at a point NOT on the arc (but on the circle).
         let line3 = Line::new(Point::new(3.0, -4.0, -1.0), Point::new(3.0, -4.0, 1.0));
-        let result3 = arc.intersect_with_line(&line3, false, &tol);
-        assert!(result3.is_err());
-        assert_eq!(result3.unwrap_err(), BgcError::InvalidInput);
+        let result3 = arc.intersect_with_line(&line3, false, &tol).unwrap();
+        assert!(result3.is_empty());
 
         // Case 4: Same as Case 3, but with extends = true for the arc. Should intersect.
         let result4 = arc.intersect_with_line(&line3, true, &tol);
@@ -1456,9 +1465,29 @@ mod tests  {
         // Plane is z = 10
         let plane = Plane { param_a: 0.0, param_b: 0.0, param_c: 1.0, param_d: -10.0 };
 
-        let result = arc.intersect_with_plane(&plane, false, &tol);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), BgcError::InvalidInput);
+        let result = arc.intersect_with_plane(&plane, false, &tol).unwrap();
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn arc_intersect_with_plane_no_intersection() {
+        let tol = Tolerance::default();
+        let arc = Arc {
+            center_point: Point::origin(),
+            x_axis: Vector::x_axis(),
+            y_axis: Vector::y_axis(),
+            radius: 5.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        };
+        // Plane is x = 10 (outside circle)
+        let plane_outside = Plane { param_a: 1.0, param_b: 0.0, param_c: 0.0, param_d: -10.0 };
+        assert!(arc.intersect_with_plane(&plane_outside, false, &tol).unwrap().is_empty());
+
+        // Plane is y = -3 (crosses circle, outside upper semicircle when extends = false)
+        let plane_below = Plane { param_a: 0.0, param_b: 1.0, param_c: 0.0, param_d: 3.0 };
+        assert!(arc.intersect_with_plane(&plane_below, false, &tol).unwrap().is_empty());
+        assert_eq!(arc.intersect_with_plane(&plane_below, true, &tol).unwrap().len(), 2);
     }
 
     #[test]

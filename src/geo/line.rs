@@ -190,6 +190,32 @@ impl Curve for Line {
         extends: bool,
         tol: &Tolerance
     ) -> Result<Vec<Point>, BgcError> {
+        if self.length() < tol.equal_point() || other.length() < tol.equal_point() {
+            return Err(BgcError::InvalidInput);
+        }
+
+        if self.is_parallel(other, tol) {
+            if other.contains(&self.start_point, true, tol) {
+                if extends {
+                    return Err(BgcError::InvalidInput);
+                }
+                let dir = self.direction(tol);
+                let len = self.length();
+                let t1 = (other.start_point - self.start_point).inner_product(&dir);
+                let t2 = (other.end_point - self.start_point).inner_product(&dir);
+                let (min_t, max_t) = if t1 <= t2 { (t1, t2) } else { (t2, t1) };
+                let overlap_start = min_t.max(0.0);
+                let overlap_end = max_t.min(len);
+                if overlap_end - overlap_start > tol.equal_point() {
+                    return Err(BgcError::InvalidInput);
+                }
+                if overlap_end - overlap_start >= -tol.equal_point() {
+                    return Ok(vec![self.start_point + dir * ((overlap_start + overlap_end) * 0.5)]);
+                }
+            }
+            return Ok(Vec::new());
+        }
+
         if self.start_point.is_equal_to(&other.start_point, tol)
             || self.start_point.is_equal_to(&other.end_point, tol)
         {
@@ -199,10 +225,6 @@ impl Curve for Line {
             || self.end_point.is_equal_to(&other.end_point, tol)
         {
             return Ok(vec![self.end_point]);
-        }
-
-        if self.is_parallel(other, tol) {
-            return Err(BgcError::MustBeNonZero);
         }
 
         let dir1 = self.direction(tol);
@@ -222,14 +244,14 @@ impl Curve for Line {
         let int_p2 = other.start_point + dir2 * l2;
 
         if !self.contains(&int_p1, extends, tol) || !other.contains(&int_p2, extends, tol) {
-            return Err(BgcError::InvalidInput);
+            return Ok(Vec::new());
         }
 
         if int_p1.is_equal_to(&int_p2, tol) {
             return Ok(vec![int_p1]);
         }
 
-        Err(BgcError::InvalidInput)
+        Ok(Vec::new())
     }
 
     fn intersect_with_arc(
@@ -247,6 +269,12 @@ impl Curve for Line {
         extends: bool,
         tol: &Tolerance
     ) -> Result<Vec<Point>, BgcError> {
+        if self.length() < tol.equal_point()
+            || other.get_normal_vector(tol).length() < tol.equal_vector()
+        {
+            return Err(BgcError::InvalidInput);
+        }
+
         let start_in = other.contains(&self.start_point, tol);
         let end_in = other.contains(&self.end_point, tol);
 
@@ -264,7 +292,7 @@ impl Curve for Line {
 
         let denominator = other.param_a * v.x + other.param_b * v.y + other.param_c * v.z;
         if denominator.abs() < tol.calculation() {
-            return Err(BgcError::MustBeNonZero);
+            return Ok(Vec::new());
         }
 
         let numerator = other.param_a * self.start_point.x
@@ -276,7 +304,7 @@ impl Curve for Line {
         let ipoint = self.start_point + (self.end_point - self.start_point) * u;
 
         if !self.contains(&ipoint, extends, tol) {
-            return Err(BgcError::InvalidInput);
+            return Ok(Vec::new());
         }
 
         Ok(vec![ipoint])
@@ -526,14 +554,7 @@ mod tests {
 
         let p = l1.intersect_with(&l2, false, &Tolerance::default());
 
-        match p {
-            Ok(_ip) => {
-                panic!("thie test should be error.");
-            },
-            Err(error) => {
-                assert_eq!(error, BgcError::InvalidInput);
-            },
-        };
+        assert!(p.unwrap().is_empty());
 
         let p = l1.intersect_with(&l2, true, &Tolerance::default());
 
@@ -556,14 +577,7 @@ mod tests {
 
         let p = l1.intersect_with(&l3, true, &Tolerance::default());
 
-        match p {
-            Ok(_ip) => {
-                panic!("thie test should be error.");
-            },
-            Err(error) => {
-                assert_eq!(error, BgcError::MustBeNonZero);
-            },
-        };
+        assert!(p.unwrap().is_empty());
 
         let l4 = Line::new(
             Point::new(1918.3457, 1355.2363, 10.0),
@@ -572,14 +586,7 @@ mod tests {
 
         let p = l1.intersect_with(&l4, true, &Tolerance::default());
 
-        match p {
-            Ok(_ip) => {
-                panic!("thie test should be error.");
-            },
-            Err(error) => {
-                assert_eq!(error, BgcError::InvalidInput);
-            },
-        };
+        assert!(p.unwrap().is_empty());
     }
 
     #[test]
@@ -709,9 +716,8 @@ mod tests {
         };
         let tol = Tolerance::default();
 
-        let result = line.intersect_with_arc(&arc, false, &tol);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), BgcError::InvalidInput);
+        let result = line.intersect_with_arc(&arc, false, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -776,9 +782,8 @@ mod tests {
         let tol = Tolerance::default();
 
         // Test with extends: false - should be no intersection
-        let result_no_extends = line.intersect_with_arc(&arc, false, &tol);
-        assert!(result_no_extends.is_err());
-        assert_eq!(result_no_extends.unwrap_err(), BgcError::InvalidInput);
+        let result_no_extends = line.intersect_with_arc(&arc, false, &tol).unwrap();
+        assert!(result_no_extends.is_empty());
 
         // Test with extends: true - should be two intersections
         let result_extends = line.intersect_with_arc(&arc, true, &tol);
@@ -800,10 +805,8 @@ mod tests {
         let l2 = Line::new(Point::new(0.0, 1.0, 0.0), Point::new(1.0, 1.0, 0.0));
         let tol = Tolerance::default();
 
-        let result = l1.intersect_with_line(&l2, true, &tol);
-
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), BgcError::MustBeNonZero);
+        let result = l1.intersect_with_line(&l2, true, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -813,11 +816,13 @@ mod tests {
         let tol = Tolerance::default();
 
         let result = l1.intersect_with_line(&l2, true, &tol);
-
-        // The current implementation treats coincident as parallel and returns an error.
-        // This test confirms that behavior.
         assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), BgcError::MustBeNonZero);
+        assert_eq!(result.unwrap_err(), BgcError::InvalidInput);
+
+        // Disjoint collinear segments: no intersection when extends = false, error when extends = true
+        let l3 = Line::new(Point::new(3.0, 0.0, 0.0), Point::new(4.0, 0.0, 0.0));
+        assert!(l1.intersect_with_line(&l3, false, &tol).unwrap().is_empty());
+        assert_eq!(l1.intersect_with_line(&l3, true, &tol).unwrap_err(), BgcError::InvalidInput);
     }
 
     #[test]
@@ -827,11 +832,8 @@ mod tests {
         let l2 = Line::new(Point::new(0.0, 1.0, 1.0), Point::new(0.0, 2.0, 1.0)); // Along Y-axis, but at z=1
         let tol = Tolerance::default();
 
-        let result = l1.intersect_with_line(&l2, true, &tol);
-
-        // For skew lines, the points of closest approach are different, so it should fail.
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), BgcError::InvalidInput);
+        let result = l1.intersect_with_line(&l2, true, &tol).unwrap();
+        assert!(result.is_empty());
     }
 
     #[test]
@@ -912,9 +914,20 @@ mod tests {
         let line = Line::new(Point::new(2.0, 1.0, 1.0), Point::new(3.0, 2.0, 2.0));
         let plane = Plane { param_a: 1.0, param_b: -1.0, param_c: 0.0, param_d: 0.0 };
 
-        let result = line.intersect_with_plane(&plane, false, &tol);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), BgcError::MustBeNonZero);
+        let result = line.intersect_with_plane(&plane, false, &tol).unwrap();
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn line_intersect_with_plane_extends() {
+        let tol = Tolerance::default();
+        let line = Line::new(Point::new(0.0, 0.0, 0.0), Point::new(2.0, 0.0, 0.0));
+        let plane = Plane { param_a: 1.0, param_b: 0.0, param_c: 0.0, param_d: -5.0 };
+
+        assert!(line.intersect_with_plane(&plane, false, &tol).unwrap().is_empty());
+        let res_ext = line.intersect_with_plane(&plane, true, &tol).unwrap();
+        assert_eq!(res_ext.len(), 1);
+        assert!(res_ext[0].is_equal_to(&Point::new(5.0, 0.0, 0.0), &tol));
     }
 
     #[test]
